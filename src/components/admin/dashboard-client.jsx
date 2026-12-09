@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { buildBackendUrl, adminAuthHeaders } from "@/lib/api-url";
+import { ActivityTicketDialog } from "@/components/admin/activity-ticket";
 import { User, Phone, Mail, MapPin, Building, Calendar, Clock, CreditCard, FileText, CheckCircle, ExternalLink, Briefcase, Car, Building2, Ticket, MessageSquare, Plus } from "lucide-react";
 
 const bookingSections = ["hotel", "rental", "activity", "package", "custom-package"];
@@ -517,6 +518,7 @@ function ExpandableBookingCard({
   showCreatedAt = false,
 }) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [ticketOpen, setTicketOpen] = useState(false);
 
   const handleGoToBooking = (e) => {
     e.stopPropagation();
@@ -754,6 +756,17 @@ function ExpandableBookingCard({
 
           {/* Action Bar */}
           <div className="mt-4 grid grid-cols-2 gap-2 border-t border-slate-200 pt-4 sm:mt-6 sm:flex sm:flex-wrap sm:items-center sm:justify-end sm:gap-3 sm:pt-6">
+            {booking.type === 'activity' && booking.rawId && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTicketOpen(true);
+                }}
+                className="col-span-2 flex items-center justify-center gap-2 rounded-xl bg-orange-500 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-orange-600 sm:col-span-1"
+              >
+                <Ticket className="h-4 w-4" /> Ticket · Send / Download
+              </button>
+            )}
             <button
               onClick={() => onSaveNote(booking)}
               className="flex items-center justify-center gap-2 rounded-xl bg-white border border-slate-300 px-5 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-50"
@@ -778,6 +791,7 @@ function ExpandableBookingCard({
           </div>
         </div>
       )}
+      {ticketOpen && <ActivityTicketDialog bookingRef={booking.rawId} onClose={() => setTicketOpen(false)} />}
     </article>
   );
 }

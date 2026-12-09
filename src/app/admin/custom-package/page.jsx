@@ -62,6 +62,19 @@ const standardAdvance = (item, quote) => {
     return quote ? amt(quote.advancePerUnit) * qty : 0;
 };
 
+/**
+ * Activities follow the agent rules, with YatriMap in the agent's place (the server checks the same):
+ *   commission     = the activity's advance × quantity (YatriMap's commission, never above the list price)
+ *   company keeps  = list price − commission, whatever YatriMap does
+ *   YatriMap share = what the guest pays − company share (commission − YatriMap's discount)
+ *   advance        = taken by YatriMap now, at most YatriMap's share
+ *   owed           = YatriMap share − advance: the company collects it at the counter and pays YatriMap after the trip
+ */
+const activityTerms = (listTotal, commission, total) => {
+    const c = Math.min(commission, listTotal);
+    return { commission: c, companyShare: listTotal - c, yatrimapShare: total - (listTotal - c) };
+};
+
 /** Everything the cart shows and sends for one line. */
 const lineOf = (item, quote) => {
     const units = unitsOf(item);
@@ -72,8 +85,18 @@ const lineOf = (item, quote) => {
     const subtotal = price * qty * units;
     const discount = amt(item.discount);
     const total = Math.max(0, subtotal - discount);
-    const advance = item.advance === undefined ? Math.min(standardAdvance(item, quote), total) : amt(item.advance);
-    return { units, qty, price, listPrice, subtotal, discount, total, advance, balance: Math.max(0, total - advance), discountTooBig: discount > subtotal, advanceTooBig: advance > total };
+    const terms = item.itemType === "Activity" && quote && listPrice != null ? activityTerms(listPrice * qty, amt(quote.advancePerUnit) * qty, total) : null;
+    const usual = terms ? Math.max(0, terms.yatrimapShare) : standardAdvance(item, quote);
+    const advance = item.advance === undefined ? Math.min(usual, total) : amt(item.advance);
+    return {
+        units, qty, price, listPrice, subtotal, discount, total, advance, balance: Math.max(0, total - advance),
+        commission: terms ? terms.commission : null,
+        companyShare: terms ? terms.companyShare : null,
+        yatrimapShare: terms ? terms.yatrimapShare : null,
+        owed: terms ? Math.max(0, terms.yatrimapShare - advance) : 0,
+        discountTooBig: discount > subtotal || Boolean(terms && terms.yatrimapShare < 0),
+        advanceTooBig: advance > total || Boolean(terms && terms.yatrimapShare >= 0 && advance > terms.yatrimapShare),
+    };
 };
 
 /**
@@ -138,17 +161,34 @@ const comboSplit = (rows, comboTotal, paid) => {
     }
 
     const money = {};
-    for (const r of auto) {
-        const t = target[r.item.id];
+    const setTotal = (r, t) => {
         const n = Math.max(1, r.base.qty * r.base.units);
         const price = r.base.price * n >= t ? r.base.price : Math.ceil(t / n);
         money[r.item.id] = { price, discount: price * n - t, total: t, advance: 0 };
+    };
+    for (const r of auto) setTotal(r, target[r.item.id]);
+    // An activity never goes below the company's share (YatriMap's discount comes only out of its
+    // commission): the rest of the combo discount moves to the other lines.
+    const floorOf = (r) => (r.base.companyShare != null ? r.base.companyShare : 0);
+    let short = 0;
+    for (const r of auto) {
+        if (money[r.item.id].total < floorOf(r)) { short += floorOf(r) - money[r.item.id].total; setTotal(r, floorOf(r)); }
     }
+    let discountLeft = 0;
+    if (short > 0) {
+        const rooms = auto.map((r) => Math.max(0, money[r.item.id].total - floorOf(r)));
+        const { parts, left } = splitWhole(short, rooms, rooms);
+        auto.forEach((r, k) => { if (parts[k]) setTotal(r, money[r.item.id].total - parts[k]); });
+        discountLeft = left;
+    }
+    // The paid advance: over the stays and activities by their totals; an activity takes at most
+    // YatriMap's share (its total − the company's share).
     const payable = auto.filter((r) => r.item.itemType !== "Rental");
     const totals = payable.map((r) => money[r.item.id].total);
-    const { parts, left } = splitWhole(Math.max(0, Math.round(paid) - manualAdvance), totals, totals);
+    const caps = payable.map((r) => Math.max(0, money[r.item.id].total - floorOf(r)));
+    const { parts, left } = splitWhole(Math.max(0, Math.round(paid) - manualAdvance), totals, caps);
     payable.forEach((r, k) => { money[r.item.id].advance = parts[k]; });
-    return { money, advanceLeft: left, overPrice: manualTotal > comboTotal, overAdvance: manualAdvance > paid };
+    return { money, advanceLeft: left, discountLeft, overPrice: manualTotal > comboTotal, overAdvance: manualAdvance > paid };
 };
 
 const PART_EMOJI = { hotel: "🏨", rental: "🛵", activity: "🚣", other: "✨" };
@@ -493,8 +533,8 @@ export default function CustomPackageBuilder() {
     const autoLine = (c) => ({ ...c, comboManual: false, discount: undefined, advance: undefined, priceTouched: false, price: c.origPrice ?? c.price });
     const resetSplit = (id) => setCart((prev) => prev.map((c) => (!id || c.id === id ? autoLine(c) : c)));
     const totals = lines.reduce(
-        (acc, { m }) => ({ subtotal: acc.subtotal + m.subtotal, discount: acc.discount + m.discount, total: acc.total + m.total, advance: acc.advance + m.advance, balance: acc.balance + m.balance }),
-        { subtotal: 0, discount: 0, total: 0, advance: 0, balance: 0 }
+        (acc, { m }) => ({ subtotal: acc.subtotal + m.subtotal, discount: acc.discount + m.discount, total: acc.total + m.total, advance: acc.advance + m.advance, balance: acc.balance + m.balance, owed: acc.owed + (m.owed || 0) }),
+        { subtotal: 0, discount: 0, total: 0, advance: 0, balance: 0, owed: 0 }
     );
     const getTotalPrice = () => totals.total;
 
@@ -515,8 +555,16 @@ export default function CustomPackageBuilder() {
                 if (quote.closed) return `${item.name} is closed on ${item.activityDate}${quote.closedReason ? ` (${quote.closedReason})` : ""}`;
                 if (quote.slots.length && !quote.slots.some((sl) => sl.label === item.activityTime)) return `Pick a slot for ${item.name}`;
             }
-            if (m.discountTooBig) return `Discount for ${item.name} is more than its price`;
-            if (m.advanceTooBig) return `Advance for ${item.name} is more than its total`;
+            if (m.discountTooBig) {
+                return m.commission != null && m.yatrimapShare < 0
+                    ? `${item.name}: YatriMap can give at most ${inr(m.commission)} off (its commission, the activity's advance). Lowest total: ${inr(m.companyShare)}`
+                    : `Discount for ${item.name} is more than its price`;
+            }
+            if (m.advanceTooBig) {
+                return m.commission != null && m.advance <= m.total
+                    ? `Advance for ${item.name} can be at most ${inr(m.yatrimapShare)}, YatriMap's share after the discount`
+                    : `Advance for ${item.name} is more than its total`;
+            }
         }
         return "";
     };
@@ -893,6 +941,7 @@ export default function CustomPackageBuilder() {
                             </div>
                             <div className="flex justify-between text-amber-700 font-semibold"><span>Advance to YatriMap now</span><span>{inr(totals.advance)}</span></div>
                             <div className="flex justify-between text-slate-600"><span>Guest pays at hotel / hub / company</span><span>{inr(totals.balance)}</span></div>
+                            {totals.owed > 0 && <div className="flex justify-between text-violet-700"><span>Of that, companies pay YatriMap after the trip</span><span>{inr(totals.owed)}</span></div>}
                         </div>
 
                         {checkoutStep === 1 ? (
@@ -1241,8 +1290,6 @@ const MoneyFields = ({ item, quote, onChange, combo = null }) => {
     const m = lineOf(item, quote);
     const per = item.itemType === "Hotel" ? "/ room / night" : item.itemType === "Rental" ? "/ vehicle / day" : `/ ${(quote?.unit?.label || "person").toLowerCase().replace(/s$/, "")}`;
     const field = "w-full border border-slate-200 rounded-md px-2 py-1 text-right font-semibold text-slate-900 outline-none focus:border-slate-400";
-    // What the company normally keeps on an online booking: price minus YatriMap's usual advance.
-    const usualShare = item.itemType === "Activity" && quote ? Math.max(0, amt(m.listPrice) * m.qty - standardAdvance(item, quote)) : null;
     return (
         <div className="mt-3 pt-3 border-t border-slate-100 space-y-2 text-sm">
             {combo && (
@@ -1259,7 +1306,7 @@ const MoneyFields = ({ item, quote, onChange, combo = null }) => {
                     <input type="number" min="0" value={m.price} onChange={(e) => onChange({ price: e.target.value, priceTouched: true })} className={field} />
                 </div>
                 <div>
-                    <label className="text-[11px] text-slate-500 block mb-1">Discount (₹)</label>
+                    <label className="text-[11px] text-slate-500 block mb-1">Discount (₹){m.commission != null ? ` · max ${inr(m.commission)}` : ""}</label>
                     <input type="number" min="0" value={item.discount ?? ""} placeholder="0" onChange={(e) => onChange({ discount: e.target.value })} className={`${field} ${m.discountTooBig ? "border-red-400" : ""}`} />
                 </div>
                 <div>
@@ -1282,8 +1329,14 @@ const MoneyFields = ({ item, quote, onChange, combo = null }) => {
                 <div className="flex justify-between font-semibold text-slate-900"><span>Total</span><span>{inr(m.total)}</span></div>
                 <div className="flex justify-between text-amber-700"><span>Advance to YatriMap now</span><span>{inr(m.advance)}</span></div>
                 <div className="flex justify-between text-slate-700"><span>Pay at {item.itemType === "Hotel" ? "hotel" : item.itemType === "Rental" ? "hub" : "company"}</span><span>{inr(m.balance)}</span></div>
-                {usualShare != null && m.balance < usualShare && (
-                    <div className="pt-1 text-[11px] text-amber-700">Company collects {inr(usualShare - m.balance)} less than its usual share ({inr(usualShare)}).</div>
+                {m.commission != null && (
+                    <div className="mt-1 space-y-0.5 border-t border-slate-200 pt-1.5 text-[11px]">
+                        <div className="flex justify-between text-slate-500"><span>YatriMap commission (the activity&apos;s advance)</span><span>{inr(m.commission)}</span></div>
+                        <div className="flex justify-between text-slate-500"><span>Company keeps</span><span>{inr(m.companyShare)}</span></div>
+                        {m.owed > 0 && <div className="flex justify-between font-semibold text-violet-700"><span>Company pays YatriMap after the trip</span><span>{inr(m.owed)}</span></div>}
+                        {m.yatrimapShare < 0 && <div className="font-semibold text-rose-600">Too much off: YatriMap can give at most {inr(m.commission)} (its commission). Lowest total {inr(m.companyShare)}.</div>}
+                        {m.yatrimapShare >= 0 && m.advance > m.yatrimapShare && <div className="font-semibold text-rose-600">Advance can be at most {inr(m.yatrimapShare)}, YatriMap&apos;s share. The rest is the company&apos;s, paid at its counter.</div>}
+                    </div>
                 )}
             </div>
         </div>
