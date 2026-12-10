@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowLeft, Gift, Camera, Star, Send, Copy, MessageCircle, Phone, Mail, BadgeCheck, Tent, Building2, Car, Package, Crown, Clock3, CheckCircle2, AlertTriangle, BellOff, Bell } from "lucide-react";
+import { ArrowLeft, Gift, Camera, Star, Send, Copy, MessageCircle, Phone, Mail, BadgeCheck, Tent, Building2, Car, Package, Crown, Clock3, CheckCircle2, AlertTriangle, BellOff, Bell, Ticket } from "lucide-react";
 import { mk, inr, ago, day, when, waMe, openWa, offerBuilderHref } from "@/lib/marketing";
 import { SegmentBadge, OfferStatus, Tile, copy } from "@/components/admin/marketing/ui";
+import { ActivityTicketDialog } from "@/components/admin/activity-ticket";
+import { buildBackendUrl, adminAuthHeaders } from "@/lib/api-url";
 
 const TYPE_ICON = { activity: Tent, hotel: Building2, rental: Car };
 const STATUS_TONE = (s) => {
@@ -31,6 +33,7 @@ export function CustomerDetailClient({ customerId }) {
     const [error, setError] = useState("");
     const [busy, setBusy] = useState("");
     const [nonce, setNonce] = useState(0);
+    const [ticketFor, setTicketFor] = useState(null); // activity booking id → ticket (send / download)
 
     useEffect(() => {
         let live = true;
@@ -58,6 +61,18 @@ export function CustomerDetailClient({ customerId }) {
         else if (r.data?.via === "none") { toast.error(r.data.error || "Not sent"); return; }
         toast.success(r.message);
         load();
+    };
+    // Short no-login review link (touristgo.in/rv/CODE); the old long link if the server can't make one.
+    const copyReviewLink = async (b) => {
+        setBusy(`ln:${b.id}`);
+        let link = b.reviewLink;
+        try {
+            const r = await fetch(buildBackendUrl(`/activity-booking/admin/bookings/${encodeURIComponent(b.id)}/review-link`), { method: "POST", headers: adminAuthHeaders(), credentials: "include" });
+            const j = await r.json().catch(() => ({}));
+            if (r.ok && j.data?.link) link = j.data.link;
+        } catch { /* keep the long link */ }
+        setBusy("");
+        copy(link, "Review link");
     };
     const invite = async () => {
         setBusy("invite");
@@ -227,14 +242,17 @@ export function CustomerDetailClient({ customerId }) {
                                                     {b.reviewRequestedAt ? <><Clock3 className="h-3.5 w-3.5" />Review asked {ago(b.reviewRequestedAt)}, not reviewed yet</> : b.canRequestReview ? <><AlertTriangle className="h-3.5 w-3.5 text-amber-500" />Done, not reviewed</> : <>Review opens after the activity</>}
                                                 </span>
                                             )}
-                                            {!b.review && (
-                                                <div className="flex gap-1.5">
-                                                    <button onClick={() => copy(b.reviewLink, "Review link")} className="rounded-lg bg-white p-1.5 text-slate-500 ring-1 ring-slate-200 hover:text-slate-900" title="Copy review link"><Copy className="h-3.5 w-3.5" /></button>
-                                                    {b.canRequestReview && (
-                                                        <button disabled={busy === `rv:${b.id}`} onClick={() => reviewRequest(b)} className="flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-amber-600 disabled:opacity-50"><Send className="h-3.5 w-3.5" />{b.reviewRequestedAt ? "Ask again" : "Send review request"}</button>
-                                                    )}
-                                                </div>
-                                            )}
+                                            <div className="flex flex-wrap gap-1.5">
+                                                <button onClick={() => setTicketFor(b.id)} className="flex items-center gap-1 rounded-lg bg-orange-500 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-orange-600" title="Send the ticket on WhatsApp or download it"><Ticket className="h-3.5 w-3.5" />Ticket</button>
+                                                {!b.review && (
+                                                    <>
+                                                        <button disabled={busy === `ln:${b.id}`} onClick={() => copyReviewLink(b)} className="rounded-lg bg-white p-1.5 text-slate-500 ring-1 ring-slate-200 hover:text-slate-900 disabled:opacity-50" title="Copy review link"><Copy className="h-3.5 w-3.5" /></button>
+                                                        {b.canRequestReview && (
+                                                            <button disabled={busy === `rv:${b.id}`} onClick={() => reviewRequest(b)} className="flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-amber-600 disabled:opacity-50"><Send className="h-3.5 w-3.5" />{b.reviewRequestedAt ? "Ask again" : "Send review request"}</button>
+                                                        )}
+                                                    </>
+                                                )}
+                                            </div>
                                         </div>
                                     )}
                                 </div>
@@ -290,6 +308,7 @@ export function CustomerDetailClient({ customerId }) {
                     </div>
                 </div>
             </div>
+            {ticketFor && <ActivityTicketDialog bookingRef={ticketFor} onClose={() => setTicketFor(null)} />}
         </div>
     );
 }
