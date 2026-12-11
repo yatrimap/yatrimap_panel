@@ -1017,62 +1017,38 @@ const QtyButton = ({ qty, onPlus, onMinus, disabledPlus, disabledMinus }) => {
     );
 };
 
-const getAvailableRoomsForSelectedDates = (room, startDate, endDate) => {
+/**
+ * Rooms free for the stay, the same count the hotel owner dashboard shows: the API counts the hotel's
+ * room numbers (not booked, not held by an upcoming booking, not under repair or being cleaned).
+ * A price period closed by the admin (isAvailable: false) on any night of the stay still closes the room.
+ */
+const roomAvailabilityForStay = (room, startDate, endDate) => {
     const r = room || {};
     const checkIn = new Date(startDate);
     const checkOut = new Date(endDate);
-    const availability = r.availability;
 
-    let roomAvailability = 0;
+    const closed = (Array.isArray(r.availability) ? r.availability : []).some((period) => {
+        const p = period || {};
+        const start = new Date(String(p.startDate));
+        const end = new Date(String(p.endDate || p.startDate));
+        return p.isAvailable === false && checkIn <= end && checkOut > start;
+    });
+    if (closed) return { free: 0, label: "Closed for these dates", tone: "red" };
 
-    if (Array.isArray(availability) && availability.length > 0) {
-        // Check if explicitly blocked for the required period
-        const isBlocked = availability.some((period) => {
-            const p = period || {};
-            const start = new Date(String(p.startDate));
-            const end = new Date(String(p.endDate));
-            return p.isAvailable === false && checkIn <= end && checkOut >= start;
-        });
+    const qr = r.qrRoomStatus;
+    if (!qr || !qr.total) return { free: 0, label: "No room numbers yet", tone: "amber" };
 
-        if (isBlocked) return 0;
+    const freeNumbers = (qr.rooms || [])
+        .filter((x) => x.status === "available" || x.status === "no-show-available")
+        .map((x) => x.roomNumber);
+    const free = typeof qr.available === "number" ? qr.available : freeNumbers.length;
+    if (free <= 0) return { free: 0, label: "Fully booked", tone: "red" };
 
-        const matchingAvailabilities = availability.filter((period) => {
-            const p = period || {};
-            const start = new Date(String(p.startDate));
-            const end = new Date(String(p.endDate));
-            return p.isAvailable === true && checkIn <= end && checkOut >= start;
-        });
-
-        if (matchingAvailabilities.length > 0) {
-            // Calculate availableRooms resolving from explicit numbers or defaulting appropriately.
-            let validMatches = matchingAvailabilities.map(p => {
-                const availableRooms = (p || {}).availableRooms;
-                return typeof availableRooms === "number" ? availableRooms : Infinity;
-            }).filter(val => val !== Infinity);
-
-            if (validMatches.length > 0) {
-                roomAvailability = Math.min(...validMatches);
-            } else {
-                const min = r.minAvailableForPeriod;
-                roomAvailability = typeof min === "number" ? min : 0;
-            }
-        } else {
-            const min = r.minAvailableForPeriod;
-            roomAvailability = typeof min === "number" ? min : 0;
-        }
-    } else {
-        const min = r.minAvailableForPeriod;
-        roomAvailability = typeof min === "number" ? min : 0;
-    }
-
-    // Explicit fallback enforcing qrRoomStatus availability limit (exactly as done in UI components)
-    const qrRoomStatus = r.qrRoomStatus;
-    if (qrRoomStatus && typeof qrRoomStatus.available === "number") {
-        roomAvailability = Math.min(roomAvailability, qrRoomStatus.available);
-    }
-
-    return roomAvailability > 0 ? roomAvailability : 0;
+    const numbers = freeNumbers.length && freeNumbers.length <= 6 ? ` · ${freeNumbers.join(", ")}` : "";
+    return { free, label: `${free} left${numbers}`, tone: "green" };
 };
+
+const TONE = { green: "text-green-700 font-semibold", red: "text-red-600 font-semibold", amber: "text-amber-600 font-semibold" };
 
 const InventoryCard = ({ item, type, onPlus, onMinus, getQty, city, globalDates, apiRootUrl }) => {
     // Handling rendering specifics based on backend schema structures
@@ -1084,32 +1060,34 @@ const InventoryCard = ({ item, type, onPlus, onMinus, getQty, city, globalDates,
                     <p className="text-slate-500">{item.address?.fullAddress || item.address?.city}</p>
                     <div className="mt-2 text-xs text-slate-400 uppercase tracking-widest">{item.rooms?.length || 0} Room Types</div>
                     <div className="mt-3 flex flex-col gap-2">
-                        {item.rooms?.map((r, i) => (
+                        {item.rooms?.map((r, i) => {
+                            const hasDates = globalDates.startDate && globalDates.endDate;
+                            const stay = hasDates ? roomAvailabilityForStay(r, globalDates.startDate, globalDates.endDate) : null;
+                            return (
                             <div key={i} className="flex items-center justify-between bg-slate-50 border border-slate-100 p-2 rounded-lg">
                                 <div className="pr-3">
                                     <div className="font-medium text-slate-900">{r.name || r.type}</div>
                                     <div className="text-xs text-slate-500">
                                         ₹{r.averageNightlyPrice || r.price}
-                                        {globalDates.startDate && globalDates.endDate && (
+                                        {stay && (
                                             <>
                                                 {" • "}
-                                                <span className={getAvailableRoomsForSelectedDates(r, globalDates.startDate, globalDates.endDate) > 0 ? "text-green-700 font-semibold" : "text-red-600 font-semibold"}>
-                                                    {getAvailableRoomsForSelectedDates(r, globalDates.startDate, globalDates.endDate) > 0
-                                                        ? `${getAvailableRoomsForSelectedDates(r, globalDates.startDate, globalDates.endDate)} left`
-                                                        : "Not available"}
-                                                </span>
+                                                <span className={TONE[stay.tone]}>{stay.label}</span>
                                             </>
                                         )}
                                     </div>
+                                    {stay?.tone === "amber" && (
+                                        <div className="text-[11px] text-amber-700 mt-0.5">Add room numbers in the hotel dashboard (edit this room type and save) to book it.</div>
+                                    )}
                                 </div>
                                 <QtyButton
                                     qty={getQty({ roomId: r._id, hotelId: item.propertyId || item._id })}
                                     onPlus={async () => {
                                         if (!globalDates.startDate || !globalDates.endDate) return toast.error("Select start/end dates first");
 
-                                        const available = getAvailableRoomsForSelectedDates(r, globalDates.startDate, globalDates.endDate);
+                                        const { free, label } = roomAvailabilityForStay(r, globalDates.startDate, globalDates.endDate);
                                         const already = getQty({ roomId: r._id, hotelId: item.propertyId || item._id });
-                                        if (available <= already) return toast.error("Room not available for selected dates");
+                                        if (free <= already) return toast.error(free > 0 ? `Only ${free} room${free === 1 ? "" : "s"} free for these dates` : `${label}`);
 
                                         onPlus({ roomId: r._id, hotelId: item.propertyId || item._id, price: r.averageNightlyPrice || r.price, name: `${item.name} - ${r.name || r.type}` });
                                     }}
@@ -1118,7 +1096,8 @@ const InventoryCard = ({ item, type, onPlus, onMinus, getQty, city, globalDates,
                                     disabledMinus={false}
                                 />
                             </div>
-                        ))}
+                            );
+                        })}
                     </div>
                 </div>
             </div>
