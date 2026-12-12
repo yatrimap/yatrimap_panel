@@ -4,12 +4,13 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { CalendarDays, ListChecks, Users, TicketPercent, PackagePlus, Contact, Gift, Layers, Bike, Menu, X, LogOut } from "lucide-react";
+import { CalendarDays, ListChecks, LineChart, Users, TicketPercent, PackagePlus, Contact, Gift, Layers, Bike, Menu, X, LogOut } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 
 const navItems = [
   { href: "/", label: "Bookings", icon: CalendarDays },
   { href: "/admin/all-bookings", label: "All bookings", icon: ListChecks },
+  { href: "/admin/analytics", label: "Analytics", icon: LineChart },
   { href: "/admin/customers", label: "Customers", icon: Contact },
   { href: "/admin/offers", label: "Trip Offers", icon: Gift },
   { href: "/admin/combos", label: "Combo Packages", icon: Layers },
