@@ -3,7 +3,7 @@ import { CouponsClient } from "@/components/admin/coupons-client";
 
 export default function CouponsPage() {
   return (
-    <AdminShell title="Coupons" subtitle="Create one-time or permanent coupons for users.">
+    <AdminShell title="Coupons" subtitle="Coupon codes and the offers shown on yatrimap.com.">
       <CouponsClient />
     </AdminShell>
   );
