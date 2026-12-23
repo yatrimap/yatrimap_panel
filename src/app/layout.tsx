@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { AuthProvider } from "@/context/AuthContext";
 import { Toaster } from "sonner";
+import RaftTab from "@/components/admin/raft/raft-tab";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -18,6 +19,7 @@ export default function RootLayout({
       <body className="min-h-full flex flex-col">
         <AuthProvider>
           {children}
+          <RaftTab />
           <Toaster />
         </AuthProvider>
       </body>

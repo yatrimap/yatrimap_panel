@@ -3,12 +3,13 @@
 import React, { useMemo, useState, useEffect } from "react";
 import axios from "axios";
 import { toast } from "sonner";
-import { Plus, Trash, Search, CheckCircle2, ArrowRight, AlertTriangle, Minus, Gift, X, ShoppingBag } from "lucide-react";
+import { Plus, Trash, Search, CheckCircle2, ArrowRight, AlertTriangle, Minus, Gift, X, ShoppingBag, Video, Waves } from "lucide-react";
 import { AdminMenuButton } from "@/components/admin/admin-shell";
 import { buildBackendUrl, getApiV1BaseUrl, adminAuthHeaders } from "@/lib/api-url";
 import { OfferComposer } from "@/components/admin/offer-composer";
 import { mk, recallRecipients } from "@/lib/marketing";
 import { GuestFields, guestFrom, linkedCustomer } from "@/components/admin/guest-fields";
+import { fetchRaftBoard, RaftLegend, SlotRafts } from "@/components/admin/raft/raft-boat";
 
 const getDeep = (obj, keys) => {
     let cur = obj;
@@ -67,12 +68,29 @@ const standardAdvance = (item, quote) => {
  *   commission     = the activity's advance × quantity (YatriMap's commission, never above the list price)
  *   company keeps  = list price − commission, whatever YatriMap does
  *   YatriMap share = what the guest pays − company share (commission − YatriMap's discount)
- *   advance        = taken by YatriMap now, at most YatriMap's share
- *   owed           = YatriMap share − advance: the company collects it at the counter and pays YatriMap after the trip
+ *   advance        = taken by YatriMap now, usually at most YatriMap's share. YatriMap is the company
+ *                    here, so it may take more, up to the line total (a warning shows, it still books)
+ *   owed           = YatriMap share − advance: the company collects it at the counter and pays YatriMap
+ *                    after the trip. Below 0 when the advance is above the share: YatriMap holds the
+ *                    company's money and pays it after the trip (YatriMap's due shows negative).
  */
 const activityTerms = (listTotal, commission, total) => {
     const c = Math.min(commission, listTotal);
     return { commission: c, companyShare: listTotal - c, yatrimapShare: total - (listTotal - c) };
+};
+
+/** People on an activity line (same as the server): a group's people, else units × people per unit. */
+const activityPersons = (item, quote) => {
+    const qty = Math.max(1, amt(item.quantity));
+    const unit = quote?.unit || { mode: "persons", personsPerUnit: 1 };
+    return unit.mode === "group" ? Math.max(qty, amt(item.adults) + amt(item.children)) : qty * (unit.personsPerUnit || 1);
+};
+
+/** Rafting video for a line: price per person × people (0 when off, included or not offered). */
+const videoOf = (item, quote) => {
+    const perPerson = item.itemType === "Activity" && item.video && amt(quote?.raft?.videoPrice) > 0 ? amt(quote.raft.videoPrice) : 0;
+    const persons = perPerson ? activityPersons(item, quote) : 0;
+    return { perPerson, persons, amount: perPerson * persons };
 };
 
 /** Everything the cart shows and sends for one line. */
@@ -82,20 +100,25 @@ const lineOf = (item, quote) => {
     const slot = quote?.slots?.find((sl) => sl.label === item.activityTime) || null;
     const listPrice = item.itemType === "Activity" && quote ? (slot?.price ?? quote.listUnitPrice) : null;
     const price = item.itemType === "Activity" && !item.priceTouched && listPrice != null ? listPrice : amt(item.price);
-    const subtotal = price * qty * units;
+    const video = videoOf(item, quote);
+    const subtotal = price * qty * units + video.amount;
     const discount = amt(item.discount);
     const total = Math.max(0, subtotal - discount);
-    const terms = item.itemType === "Activity" && quote && listPrice != null ? activityTerms(listPrice * qty, amt(quote.advancePerUnit) * qty, total) : null;
+    // The video goes to the company with the ticket (company keeps it), YatriMap's commission stays the same.
+    const terms = item.itemType === "Activity" && quote && listPrice != null ? activityTerms(listPrice * qty + video.amount, amt(quote.advancePerUnit) * qty, total) : null;
     const usual = terms ? Math.max(0, terms.yatrimapShare) : standardAdvance(item, quote);
     const advance = item.advance === undefined ? Math.min(usual, total) : amt(item.advance);
     return {
         units, qty, price, listPrice, subtotal, discount, total, advance, balance: Math.max(0, total - advance),
+        videoPrice: video.perPerson, videoPersons: video.persons, videoAmount: video.amount,
         commission: terms ? terms.commission : null,
         companyShare: terms ? terms.companyShare : null,
         yatrimapShare: terms ? terms.yatrimapShare : null,
-        owed: terms ? Math.max(0, terms.yatrimapShare - advance) : 0,
+        owed: terms && terms.yatrimapShare >= 0 ? terms.yatrimapShare - advance : 0,
+        // Advance above YatriMap's share: allowed (YatriMap is the company), the extra is the company's money.
+        extraAdvance: terms && terms.yatrimapShare >= 0 ? Math.max(0, Math.min(advance, total) - terms.yatrimapShare) : 0,
         discountTooBig: discount > subtotal || Boolean(terms && terms.yatrimapShare < 0),
-        advanceTooBig: advance > total || Boolean(terms && terms.yatrimapShare >= 0 && advance > terms.yatrimapShare),
+        advanceTooBig: advance > total,
     };
 };
 
@@ -181,12 +204,21 @@ const comboSplit = (rows, comboTotal, paid) => {
         auto.forEach((r, k) => { if (parts[k]) setTotal(r, money[r.item.id].total - parts[k]); });
         discountLeft = left;
     }
-    // The paid advance: over the stays and activities by their totals; an activity takes at most
-    // YatriMap's share (its total − the company's share).
+    // The paid advance: over the stays and activities by their totals; an activity first takes up to
+    // YatriMap's share (its total − the company's share). What is still left then goes up to each
+    // line's total (YatriMap holds that for the company and pays it after the trip).
     const payable = auto.filter((r) => r.item.itemType !== "Rental");
     const totals = payable.map((r) => money[r.item.id].total);
     const caps = payable.map((r) => Math.max(0, money[r.item.id].total - floorOf(r)));
-    const { parts, left } = splitWhole(Math.max(0, Math.round(paid) - manualAdvance), totals, caps);
+    const first = splitWhole(Math.max(0, Math.round(paid) - manualAdvance), totals, caps);
+    const parts = [...first.parts];
+    let left = first.left;
+    if (left > 0) {
+        const room = totals.map((t, k) => Math.max(0, t - parts[k]));
+        const more = splitWhole(left, room, room);
+        more.parts.forEach((p, k) => { parts[k] += p; });
+        left = more.left;
+    }
     payable.forEach((r, k) => { money[r.item.id].advance = parts[k]; });
     return { money, advanceLeft: left, discountLeft, overPrice: manualTotal > comboTotal, overAdvance: manualAdvance > paid };
 };
@@ -533,8 +565,12 @@ export default function CustomPackageBuilder() {
     const autoLine = (c) => ({ ...c, comboManual: false, discount: undefined, advance: undefined, priceTouched: false, price: c.origPrice ?? c.price });
     const resetSplit = (id) => setCart((prev) => prev.map((c) => (!id || c.id === id ? autoLine(c) : c)));
     const totals = lines.reduce(
-        (acc, { m }) => ({ subtotal: acc.subtotal + m.subtotal, discount: acc.discount + m.discount, total: acc.total + m.total, advance: acc.advance + m.advance, balance: acc.balance + m.balance, owed: acc.owed + (m.owed || 0) }),
-        { subtotal: 0, discount: 0, total: 0, advance: 0, balance: 0, owed: 0 }
+        (acc, { m }) => ({
+            subtotal: acc.subtotal + m.subtotal, discount: acc.discount + m.discount, total: acc.total + m.total, advance: acc.advance + m.advance, balance: acc.balance + m.balance,
+            owed: acc.owed + Math.max(0, m.owed || 0),
+            owedBack: acc.owedBack + Math.max(0, -(m.owed || 0)), // YatriMap pays companies (extra advance it took)
+        }),
+        { subtotal: 0, discount: 0, total: 0, advance: 0, balance: 0, owed: 0, owedBack: 0 }
     );
     const getTotalPrice = () => totals.total;
 
@@ -560,11 +596,7 @@ export default function CustomPackageBuilder() {
                     ? `${item.name}: YatriMap can give at most ${inr(m.commission)} off (its commission, the activity's advance). Lowest total: ${inr(m.companyShare)}`
                     : `Discount for ${item.name} is more than its price`;
             }
-            if (m.advanceTooBig) {
-                return m.commission != null && m.advance <= m.total
-                    ? `Advance for ${item.name} can be at most ${inr(m.yatrimapShare)}, YatriMap's share after the discount`
-                    : `Advance for ${item.name} is more than its total`;
-            }
+            if (m.advanceTooBig) return `Advance for ${item.name} is more than its total (${inr(m.total)})`;
         }
         return "";
     };
@@ -585,6 +617,7 @@ export default function CustomPackageBuilder() {
         activityId: item.itemType === "Activity" ? getNestedId(item.coreItem._id) : undefined,
         variationId: item.itemType === "Activity" ? getNestedId(item.variationId) || undefined : undefined,
         activityTime: item.itemType === "Activity" ? item.activityTime || undefined : undefined,
+        video: item.itemType === "Activity" && m.videoAmount > 0 ? true : undefined,
         checkIn: item.checkIn || undefined,
         checkOut: item.checkOut || undefined,
         activityDate: item.activityDate || undefined
@@ -628,6 +661,7 @@ export default function CustomPackageBuilder() {
             });
             if (res.data.success) {
                 toast.success(comboReq ? `Combo ${comboReq.code} confirmed as ${res.data.package?.bookingId || ""}. Guest and companies are notified.` : `Package ${res.data.package?.bookingId || ""} booked. Guests and companies are notified.`);
+                window.dispatchEvent(new Event("ym-raft-refresh"));
                 if (comboReq) { window.location.assign("/admin/combos"); return; }
                 setCart([]);
                 setGuestDetails({ name: "", email: "", phone: "", notes: "" });
@@ -942,6 +976,9 @@ export default function CustomPackageBuilder() {
                             <div className="flex justify-between text-amber-700 font-semibold"><span>Advance to YatriMap now</span><span>{inr(totals.advance)}</span></div>
                             <div className="flex justify-between text-slate-600"><span>Guest pays at hotel / hub / company</span><span>{inr(totals.balance)}</span></div>
                             {totals.owed > 0 && <div className="flex justify-between text-violet-700"><span>Of that, companies pay YatriMap after the trip</span><span>{inr(totals.owed)}</span></div>}
+                            {totals.owedBack > 0 && (
+                                <div className="flex justify-between text-amber-700"><span>YatriMap pays companies after the trip (extra advance)</span><span>{inr(totals.owedBack)}</span></div>
+                            )}
                         </div>
 
                         {checkoutStep === 1 ? (
@@ -1256,6 +1293,93 @@ const ActivityFields = ({ item, quoteState, onChange }) => {
                     </div>
                 )}
             </div>
+
+            {quote?.raft && !quote.closed && <RaftPart item={item} quote={quote} onChange={onChange} />}
+        </div>
+    );
+};
+
+/**
+ * Rafting lines: the video switch (price per person × people) and the slot's rafts seat by seat,
+ * with this booking's seats placed in (amber ring), so the team sees who is already going.
+ */
+const RaftPart = ({ item, quote, onChange }) => {
+    const raft = quote.raft;
+    const persons = activityPersons(item, quote);
+    const videoPrice = amt(raft.videoPrice);
+    const videoOn = Boolean(item.video) && videoPrice > 0;
+    const params = {
+        date: item.activityDate,
+        activityId: item.itemId,
+        variationId: getNestedId(item.variationId),
+        time: item.activityTime || "",
+        persons,
+        video: videoOn || raft.videoIncluded,
+    };
+    const key = JSON.stringify(params);
+    const [board, setBoard] = useState({ key: "", data: null });
+    useEffect(() => {
+        if (!params.date || !params.variationId) return undefined;
+        let alive = true;
+        const t = setTimeout(async () => {
+            const data = await fetchRaftBoard(JSON.parse(key));
+            if (alive) setBoard({ key, data });
+        }, 300);
+        return () => { alive = false; clearTimeout(t); };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [key]);
+
+    const loading = board.key !== key;
+    const groups = board.data?.groups || [];
+    const sameSlot = (g) => g.time.trim().toLowerCase() === String(item.activityTime || "").trim().toLowerCase();
+    const mine = item.activityTime ? groups.find(sameSlot) : null;
+    const others = groups.filter((g) => !mine || g.key !== mine.key);
+
+    return (
+        <div className="space-y-3 border-t border-slate-100 pt-3">
+            {raft.videoIncluded ? (
+                <div className="flex items-center gap-2 rounded-lg bg-pink-50 px-3 py-2 text-xs font-semibold text-pink-800">
+                    <Video className="h-4 w-4" /> Video is included in this option ({raft.km} km)
+                </div>
+            ) : videoPrice > 0 ? (
+                <button
+                    type="button"
+                    role="switch"
+                    aria-checked={videoOn}
+                    onClick={() => onChange({ video: !videoOn })}
+                    className={`flex w-full items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition ${videoOn ? "border-pink-300 bg-gradient-to-r from-pink-50 to-rose-50" : "border-slate-200 bg-white hover:bg-slate-50"}`}
+                >
+                    <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${videoOn ? "bg-pink-500 text-white" : "bg-slate-100 text-slate-500"}`}><Video className="h-4 w-4" /></span>
+                    <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold text-slate-900">Rafting video</span>
+                        <span className="block text-[11px] text-slate-500">{inr(videoPrice)} per person × {persons} = <b className="text-slate-700">{inr(videoPrice * persons)}</b> · paid at the company</span>
+                    </span>
+                    <span className={`relative h-6 w-11 shrink-0 rounded-full transition ${videoOn ? "bg-pink-500" : "bg-slate-300"}`}>
+                        <span className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${videoOn ? "left-[22px]" : "left-0.5"}`} />
+                    </span>
+                </button>
+            ) : null}
+
+            <div className="rounded-xl border border-sky-100 bg-sky-50/60 p-2.5">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 text-xs font-bold text-sky-900"><Waves className="h-4 w-4" /> Rafts on this date · {raft.km} km</p>
+                    {loading && <span className="text-[11px] text-sky-700">Checking seats…</span>}
+                </div>
+                {!item.activityTime && <p className="mb-2 text-[11px] font-medium text-amber-700">Pick a slot to see where this group sits.</p>}
+                {item.activityTime && mine && (
+                    <p className="mb-2 text-xs text-slate-700">
+                        <b>{mine.guests} {mine.guests === 1 ? "person" : "people"}</b> already in <b>{item.activityTime}</b> for this company: <span className="font-semibold text-blue-700">{mine.plainGuests} only rafting</span>, <span className="font-semibold text-pink-700">{mine.videoGuests} with video</span>.
+                    </p>
+                )}
+                {mine && <SlotRafts group={mine} highlight footer={<div className="mt-2"><RaftLegend withNew /></div>} />}
+                {!loading && !mine && item.activityTime && <p className="text-xs text-slate-500">No YatriMap guests in this slot yet: this group starts a new raft.</p>}
+                {others.length > 0 && (
+                    <details className="mt-2">
+                        <summary className="cursor-pointer text-[11px] font-semibold text-sky-800">Other slots ({others.map((g) => `${g.time || "no slot"}: ${g.guests}`).join(" · ")})</summary>
+                        <div className="mt-2 space-y-2">{others.map((g) => <SlotRafts key={g.key} group={g} />)}</div>
+                    </details>
+                )}
+            </div>
         </div>
     );
 };
@@ -1290,7 +1414,7 @@ const MoneyFields = ({ item, quote, onChange, combo = null }) => {
                 </div>
                 <div>
                     <label className="text-[11px] text-slate-500 block mb-1">Advance (₹)</label>
-                    <input type="number" min="0" disabled={Boolean(combo?.lockAdvance)} title={combo?.lockAdvance ? "The online payment can't go to rentals" : undefined} value={item.advance === undefined ? m.advance : item.advance} onChange={(e) => onChange({ advance: e.target.value })} className={`${field} ${m.advanceTooBig ? "border-red-400" : ""} disabled:bg-slate-50 disabled:text-slate-400`} />
+                    <input type="number" min="0" disabled={Boolean(combo?.lockAdvance)} title={combo?.lockAdvance ? "The online payment can't go to rentals" : undefined} value={item.advance === undefined ? m.advance : item.advance} onChange={(e) => onChange({ advance: e.target.value })} className={`${field} ${m.advanceTooBig ? "border-red-400" : m.extraAdvance > 0 ? "border-amber-400 bg-amber-50" : ""} disabled:bg-slate-50 disabled:text-slate-400`} />
                 </div>
             </div>
             {combo?.lockAdvance && <p className="text-[11px] text-slate-500">Advance stays ₹0: the customer&apos;s online payment can&apos;t go to a rental. They pay the scooty at the hub.</p>}
@@ -1302,10 +1426,16 @@ const MoneyFields = ({ item, quote, onChange, combo = null }) => {
             <div className="rounded-lg bg-slate-50 px-3 py-2 space-y-0.5 text-xs">
                 <div className="flex justify-between text-slate-500">
                     <span>{inr(m.price)} × {m.qty}{item.itemType !== "Activity" ? ` × ${m.units} ${unitWord(item, m.units)}` : ""}</span>
-                    <span>{inr(m.subtotal)}</span>
+                    <span>{inr(m.subtotal - m.videoAmount)}</span>
                 </div>
+                {m.videoAmount > 0 && (
+                    <div className="flex justify-between text-pink-700"><span>Rafting video {inr(m.videoPrice)} × {m.videoPersons} {m.videoPersons === 1 ? "person" : "people"}</span><span>+{inr(m.videoAmount)}</span></div>
+                )}
                 {m.discount > 0 && <div className="flex justify-between text-emerald-600"><span>Discount</span><span>−{inr(m.discount)}</span></div>}
-                <div className="flex justify-between font-semibold text-slate-900"><span>Total</span><span>{inr(m.total)}</span></div>
+                <div className="!my-1.5 flex items-center justify-between rounded-md bg-slate-900 px-2.5 py-1.5 text-white">
+                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-300">Final amount</span>
+                    <span className="text-base font-black">{inr(m.total)}</span>
+                </div>
                 <div className="flex justify-between text-amber-700"><span>Advance to YatriMap now</span><span>{inr(m.advance)}</span></div>
                 <div className="flex justify-between text-slate-700"><span>Pay at {item.itemType === "Hotel" ? "hotel" : item.itemType === "Rental" ? "hub" : "company"}</span><span>{inr(m.balance)}</span></div>
                 {m.commission != null && (
@@ -1313,8 +1443,25 @@ const MoneyFields = ({ item, quote, onChange, combo = null }) => {
                         <div className="flex justify-between text-slate-500"><span>YatriMap commission (the activity&apos;s advance)</span><span>{inr(m.commission)}</span></div>
                         <div className="flex justify-between text-slate-500"><span>Company keeps</span><span>{inr(m.companyShare)}</span></div>
                         {m.owed > 0 && <div className="flex justify-between font-semibold text-violet-700"><span>Company pays YatriMap after the trip</span><span>{inr(m.owed)}</span></div>}
+                        {m.owed < 0 && <div className="flex justify-between font-semibold text-amber-700"><span>YatriMap pays the company after the trip</span><span>{inr(-m.owed)}</span></div>}
+                        {m.yatrimapShare >= 0 && (
+                            <div className={`flex justify-between font-semibold ${m.owed < 0 ? "text-rose-600" : "text-slate-600"}`}>
+                                <span>YatriMap&apos;s due (company → YatriMap)</span>
+                                <span>{m.owed < 0 ? `−${inr(-m.owed)}` : inr(m.owed)}</span>
+                            </div>
+                        )}
                         {m.yatrimapShare < 0 && <div className="font-semibold text-rose-600">Too much off: YatriMap can give at most {inr(m.commission)} (its commission). Lowest total {inr(m.companyShare)}.</div>}
-                        {m.yatrimapShare >= 0 && m.advance > m.yatrimapShare && <div className="font-semibold text-rose-600">Advance can be at most {inr(m.yatrimapShare)}, YatriMap&apos;s share. The rest is the company&apos;s, paid at its counter.</div>}
+                        {m.extraAdvance > 0 && !m.advanceTooBig && (
+                            <div className="!mt-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-900">
+                                <div className="font-bold">⚠ Advance is {inr(m.extraAdvance)} above YatriMap&apos;s share ({inr(m.yatrimapShare)})</div>
+                                <div className="mt-0.5">
+                                    It still books: YatriMap is the company here and can take up to the full {inr(m.total)}.
+                                    The extra {inr(m.extraAdvance)} is the company&apos;s money: YatriMap gives it to the company after the trip,
+                                    so YatriMap&apos;s due shows <b>−{inr(m.extraAdvance)}</b> in the company&apos;s dues (it comes off what the company owes YatriMap).
+                                    {m.balance > 0 ? ` The guest pays ${inr(m.balance)} at the counter.` : " The guest pays nothing at the counter."}
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
             </div>

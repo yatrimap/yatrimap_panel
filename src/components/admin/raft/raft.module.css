@@ -1,0 +1,261 @@
+/* 3D raft seats (panel raft tab + booking form). */
+
+.water {
+    position: relative;
+    overflow: hidden;
+    border-radius: 18px;
+    padding: 14px 10px 18px;
+    background: linear-gradient(180deg, #e0f2fe 0%, #bae6fd 55%, #7dd3fc 100%);
+}
+
+.water::before,
+.water::after {
+    content: "";
+    position: absolute;
+    left: -50%;
+    width: 200%;
+    height: 40px;
+    background-repeat: repeat-x;
+    background-size: 60px 40px;
+    background-image: radial-gradient(circle at 30px -12px, transparent 26px, rgba(255, 255, 255, 0.55) 27px, transparent 29px);
+    animation: drift 9s linear infinite;
+    pointer-events: none;
+}
+
+.water::before { bottom: 6px; opacity: 0.8; }
+.water::after { bottom: 24px; opacity: 0.45; animation-duration: 14s; animation-direction: reverse; }
+
+.waterFull {
+    background: linear-gradient(180deg, #ecfdf5 0%, #a7f3d0 55%, #34d399 100%);
+}
+
+@keyframes drift {
+    from { transform: translateX(0); }
+    to { transform: translateX(60px); }
+}
+
+.scene {
+    position: relative;
+    z-index: 1;
+    perspective: 700px;
+    display: flex;
+    justify-content: center;
+}
+
+.raft {
+    position: relative;
+    width: 100%;
+    max-width: 280px;
+    aspect-ratio: 280 / 118;
+    transform: rotateX(44deg) rotateZ(-3deg);
+    transform-style: preserve-3d;
+    animation: bob 4.5s ease-in-out infinite;
+}
+
+@keyframes bob {
+    0%, 100% { transform: rotateX(44deg) rotateZ(-3deg) translateZ(0); }
+    50% { transform: rotateX(46deg) rotateZ(-1.5deg) translateZ(4px); }
+}
+
+/* The inflatable tube: orange rubber with a thick side. */
+.tube {
+    position: absolute;
+    inset: 0;
+    border-radius: 999px;
+    background: linear-gradient(160deg, #fdba74 0%, #f97316 45%, #c2410c 100%);
+    box-shadow:
+        0 10px 0 -1px #9a3412,
+        0 22px 26px rgba(15, 23, 42, 0.35),
+        inset 0 3px 0 rgba(255, 255, 255, 0.45);
+}
+
+.full .tube {
+    background: linear-gradient(160deg, #fde68a 0%, #f59e0b 45%, #b45309 100%);
+    box-shadow:
+        0 10px 0 -1px #92400e,
+        0 0 0 3px rgba(16, 185, 129, 0.55),
+        0 22px 34px rgba(16, 185, 129, 0.45),
+        inset 0 3px 0 rgba(255, 255, 255, 0.55);
+}
+
+/* The floor inside the tube. */
+.floor {
+    position: absolute;
+    inset: 15% 8%;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #334155, #1e293b);
+    box-shadow: inset 0 6px 14px rgba(0, 0, 0, 0.55);
+    transform-style: preserve-3d;
+}
+
+/* Cross tubes between the seat pairs. */
+.thwarts {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    justify-content: space-evenly;
+    pointer-events: none;
+}
+
+.thwarts span {
+    width: 6px;
+    height: 100%;
+    border-radius: 6px;
+    background: linear-gradient(90deg, #fb923c, #ea580c);
+    box-shadow: 0 2px 0 #9a3412;
+}
+
+.full .thwarts span { background: linear-gradient(90deg, #fbbf24, #d97706); }
+
+.seats {
+    position: absolute;
+    inset: 9% 7%;
+    display: grid;
+    grid-template-rows: repeat(2, 1fr);
+    grid-auto-flow: column;
+    gap: 8% 6%;
+    transform-style: preserve-3d;
+}
+
+.seat {
+    position: relative;
+    justify-self: center;
+    align-self: center;
+    width: 78%;
+    aspect-ratio: 1;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    transform: translateZ(14px);
+    transition: transform 0.25s ease;
+}
+
+.seat:hover { transform: translateZ(22px) scale(1.08); }
+
+.plain {
+    background: radial-gradient(circle at 35% 30%, #bfdbfe 0%, #3b82f6 45%, #1e3a8a 100%);
+    box-shadow: 0 5px 0 #1e3a8a, 0 9px 12px rgba(30, 58, 138, 0.45);
+}
+
+.video {
+    background: radial-gradient(circle at 35% 30%, #fbcfe8 0%, #ec4899 45%, #831843 100%);
+    box-shadow: 0 5px 0 #831843, 0 9px 12px rgba(131, 24, 67, 0.45);
+}
+
+.empty {
+    transform: translateZ(3px);
+    border: 2px dashed rgba(255, 255, 255, 0.4);
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.empty:hover { transform: translateZ(3px); }
+
+/* The group being booked: amber ring that breathes. */
+.isNew {
+    outline: 3px solid #fbbf24;
+    outline-offset: 2px;
+    animation: breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes breathe {
+    0%, 100% { outline-color: rgba(251, 191, 36, 1); }
+    50% { outline-color: rgba(251, 191, 36, 0.25); }
+}
+
+.icon {
+    width: 46%;
+    height: 46%;
+    color: rgba(255, 255, 255, 0.95);
+    filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.35));
+}
+
+.cam {
+    position: absolute;
+    right: -10%;
+    top: -10%;
+    width: 42%;
+    height: 42%;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    background: #fff;
+    color: #db2777;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+.cam svg { width: 70%; height: 70%; }
+
+/* FULL ribbon + shine sweep. */
+.ribbon {
+    position: absolute;
+    z-index: 2;
+    top: 8px;
+    right: 8px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: #fff;
+    background: linear-gradient(90deg, #059669, #10b981, #f59e0b);
+    background-size: 200% 100%;
+    box-shadow: 0 4px 12px rgba(5, 150, 105, 0.45);
+    animation: ribbonShift 3s ease-in-out infinite;
+}
+
+@keyframes ribbonShift {
+    0%, 100% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+}
+
+.shine {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    background: linear-gradient(105deg, transparent 35%, rgba(255, 255, 255, 0.55) 50%, transparent 65%);
+    transform: translateX(-120%);
+    animation: sweep 3.2s ease-in-out infinite;
+}
+
+@keyframes sweep {
+    0%, 55% { transform: translateX(-120%); }
+    100% { transform: translateX(120%); }
+}
+
+.spark {
+    position: absolute;
+    z-index: 2;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: #fde68a;
+    box-shadow: 0 0 8px 2px rgba(253, 230, 138, 0.9);
+    animation: twinkle 2.4s ease-in-out infinite;
+}
+
+@keyframes twinkle {
+    0%, 100% { opacity: 0; transform: scale(0.4); }
+    50% { opacity: 1; transform: scale(1); }
+}
+
+/* The floating raft tab on the right edge. */
+.tab {
+    writing-mode: vertical-rl;
+    transform: rotate(180deg);
+}
+
+.ping {
+    animation: ping 1.4s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+@keyframes ping {
+    75%, 100% { transform: scale(2); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .raft, .water::before, .water::after, .shine, .spark, .ribbon, .isNew, .ping { animation: none; }
+}
