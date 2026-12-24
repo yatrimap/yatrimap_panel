@@ -108,16 +108,23 @@ const lineOf = (item, quote) => {
     const terms = item.itemType === "Activity" && quote && listPrice != null ? activityTerms(listPrice * qty + video.amount, amt(quote.advancePerUnit) * qty, total) : null;
     const usual = terms ? Math.max(0, terms.yatrimapShare) : standardAdvance(item, quote);
     const advance = item.advance === undefined ? Math.min(usual, total) : amt(item.advance);
+    // More off than YatriMap's commission is allowed (owner 2026-12-24): the extra comes off the
+    // company's share (it agreed to the lower price) and YatriMap's share is 0. companyShare stays the
+    // normal share (combos never cut it on their own); companyGets is what the company really gets.
+    const cut = terms && terms.yatrimapShare < 0 ? -terms.yatrimapShare : 0;
+    const share = terms ? Math.max(0, terms.yatrimapShare) : null;
     return {
         units, qty, price, listPrice, subtotal, discount, total, advance, balance: Math.max(0, total - advance),
         videoPrice: video.perPerson, videoPersons: video.persons, videoAmount: video.amount,
         commission: terms ? terms.commission : null,
         companyShare: terms ? terms.companyShare : null,
-        yatrimapShare: terms ? terms.yatrimapShare : null,
-        owed: terms && terms.yatrimapShare >= 0 ? terms.yatrimapShare - advance : 0,
+        companyGets: terms ? terms.companyShare - cut : null,
+        companyCut: cut,
+        yatrimapShare: share,
+        owed: terms ? share - advance : 0,
         // Advance above YatriMap's share: allowed (YatriMap is the company), the extra is the company's money.
-        extraAdvance: terms && terms.yatrimapShare >= 0 ? Math.max(0, Math.min(advance, total) - terms.yatrimapShare) : 0,
-        discountTooBig: discount > subtotal || Boolean(terms && terms.yatrimapShare < 0),
+        extraAdvance: terms ? Math.max(0, Math.min(advance, total) - share) : 0,
+        discountTooBig: discount > subtotal,
         advanceTooBig: advance > total,
     };
 };
@@ -591,11 +598,7 @@ export default function CustomPackageBuilder() {
                 if (quote.closed) return `${item.name} is closed on ${item.activityDate}${quote.closedReason ? ` (${quote.closedReason})` : ""}`;
                 if (quote.slots.length && !quote.slots.some((sl) => sl.label === item.activityTime)) return `Pick a slot for ${item.name}`;
             }
-            if (m.discountTooBig) {
-                return m.commission != null && m.yatrimapShare < 0
-                    ? `${item.name}: YatriMap can give at most ${inr(m.commission)} off (its commission, the activity's advance). Lowest total: ${inr(m.companyShare)}`
-                    : `Discount for ${item.name} is more than its price`;
-            }
+            if (m.discountTooBig) return `Discount for ${item.name} is more than its price`;
             if (m.advanceTooBig) return `Advance for ${item.name} is more than its total (${inr(m.total)})`;
         }
         return "";
@@ -1409,8 +1412,8 @@ const MoneyFields = ({ item, quote, onChange, combo = null }) => {
                     <input type="number" min="0" value={m.price} onChange={(e) => onChange({ price: e.target.value, priceTouched: true })} className={field} />
                 </div>
                 <div>
-                    <label className="text-[11px] text-slate-500 block mb-1">Discount (₹){m.commission != null ? ` · max ${inr(m.commission)}` : ""}</label>
-                    <input type="number" min="0" value={item.discount ?? ""} placeholder="0" onChange={(e) => onChange({ discount: e.target.value })} className={`${field} ${m.discountTooBig ? "border-red-400" : ""}`} />
+                    <label className="text-[11px] text-slate-500 block mb-1">Discount (₹){m.commission != null ? ` · YatriMap's part ${inr(m.commission)}` : ""}</label>
+                    <input type="number" min="0" value={item.discount ?? ""} placeholder="0" onChange={(e) => onChange({ discount: e.target.value })} className={`${field} ${m.discountTooBig ? "border-red-400" : m.companyCut > 0 ? "border-amber-400 bg-amber-50" : ""}`} />
                 </div>
                 <div>
                     <label className="text-[11px] text-slate-500 block mb-1">Advance (₹)</label>
@@ -1441,7 +1444,10 @@ const MoneyFields = ({ item, quote, onChange, combo = null }) => {
                 {m.commission != null && (
                     <div className="mt-1 space-y-0.5 border-t border-slate-200 pt-1.5 text-[11px]">
                         <div className="flex justify-between text-slate-500"><span>YatriMap commission (the activity&apos;s advance)</span><span>{inr(m.commission)}</span></div>
-                        <div className="flex justify-between text-slate-500"><span>Company keeps</span><span>{inr(m.companyShare)}</span></div>
+                        <div className="flex justify-between text-slate-500">
+                            <span>Company keeps</span>
+                            <span>{m.companyCut > 0 && <s className="mr-1 text-slate-400">{inr(m.companyShare)}</s>}{inr(m.companyGets)}</span>
+                        </div>
                         {m.owed > 0 && <div className="flex justify-between font-semibold text-violet-700"><span>Company pays YatriMap after the trip</span><span>{inr(m.owed)}</span></div>}
                         {m.owed < 0 && <div className="flex justify-between font-semibold text-amber-700"><span>YatriMap pays the company after the trip</span><span>{inr(-m.owed)}</span></div>}
                         {m.yatrimapShare >= 0 && (
@@ -1450,7 +1456,15 @@ const MoneyFields = ({ item, quote, onChange, combo = null }) => {
                                 <span>{m.owed < 0 ? `−${inr(-m.owed)}` : inr(m.owed)}</span>
                             </div>
                         )}
-                        {m.yatrimapShare < 0 && <div className="font-semibold text-rose-600">Too much off: YatriMap can give at most {inr(m.commission)} (its commission). Lowest total {inr(m.companyShare)}.</div>}
+                        {m.companyCut > 0 && !m.discountTooBig && (
+                            <div className="!mt-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-900">
+                                <div className="font-bold">⚠ {inr(m.companyCut)} more off than YatriMap&apos;s {inr(m.commission)} commission</div>
+                                <div className="mt-0.5">
+                                    It still books. YatriMap gets ₹0 from this booking, and the extra {inr(m.companyCut)} comes off the company&apos;s share:
+                                    it gets <b>{inr(m.companyGets)}</b> instead of {inr(m.companyShare)}. Only do this when the company agreed to this price.
+                                </div>
+                            </div>
+                        )}
                         {m.extraAdvance > 0 && !m.advanceTooBig && (
                             <div className="!mt-1.5 rounded-md border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-900">
                                 <div className="font-bold">⚠ Advance is {inr(m.extraAdvance)} above YatriMap&apos;s share ({inr(m.yatrimapShare)})</div>

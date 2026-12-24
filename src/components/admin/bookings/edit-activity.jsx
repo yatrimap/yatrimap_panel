@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Loader2, MessageCircle, Minus, Plus } from "lucide-react";
+import { AlertTriangle, Loader2, MessageCircle, Minus, Plus, Video } from "lucide-react";
 import { Modal } from "@/components/admin/marketing/ui";
 import { api, inr } from "@/lib/bookings";
 
@@ -21,6 +21,8 @@ const shortDate = (key) => {
 };
 const minutesLabel = (m) => `${Math.floor(m / 60) % 12 || 12}:${String(m % 60).padStart(2, "0")} ${m < 720 ? "AM" : "PM"}`;
 const show = (field, v) => (MONEY.has(field) ? inr(v) : isDateKey(v) ? shortDate(v) : String(v));
+/** Standard video price per guest (raft settings), or what was agreed before. */
+const videoPerPersonOf = (m) => m?.videoOption?.perPerson || (m?.video > 0 && m.videoPersons ? Math.round(m.video / m.videoPersons) : 0);
 
 function Stepper({ value, min = 1, max = 100, label, onChange }) {
     return (
@@ -32,7 +34,7 @@ function Stepper({ value, min = 1, max = 100, label, onChange }) {
     );
 }
 
-/** Quantity / guests, price each, discount, date and slot — every change is logged in the edit history. */
+/** Quantity / guests, price each, discount, date, slot and rafting video — every change is logged in the edit history. */
 export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
     const [meta, setMeta] = useState(null);
     const [error, setError] = useState("");
@@ -47,6 +49,10 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
     const [slot, setSlot] = useState("");
     const [slots, setSlots] = useState([]);
     const [priceTouched, setPriceTouched] = useState(false);
+    const [videoOn, setVideoOn] = useState(false);
+    const [videoPersons, setVideoPersons] = useState(1);
+    const [videoTotal, setVideoTotal] = useState("");
+    const [videoTouched, setVideoTouched] = useState(false);
 
     useEffect(() => {
         if (!booking) return;
@@ -63,6 +69,12 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
             setSlot(normSlot(m.activityTime));
             setSlots(r.data.slots || []);
             setPriceTouched(false);
+            const hadVideo = m.video > 0;
+            setVideoOn(hadVideo);
+            setVideoPersons(hadVideo ? m.videoPersons || m.persons : m.persons);
+            setVideoTotal(hadVideo ? String(m.video) : "");
+            // A total that isn't the standard price × guests was agreed by hand: keep it as typed.
+            setVideoTouched(hadVideo && m.video !== videoPerPersonOf(m) * (m.videoPersons || m.persons));
         });
     }, [booking]);
 
@@ -81,23 +93,42 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
     const calc = useMemo(() => {
         if (!meta) return null;
         const price = Math.max(0, Math.round(Number(unitPrice) || 0));
-        const subtotal = price * quantity;
+        const guests = meta.mode === "group" ? persons : quantity * (meta.personsPerUnit || 1);
+        // Rafting video (paid at the counter): standard price × guests, or the total typed in.
+        const perPerson = videoPerPersonOf(meta);
+        const vPersons = Math.max(1, Math.min(videoPersons, guests));
+        const videoStandard = perPerson * vPersons;
+        const video = videoOn ? (videoTouched ? Math.max(0, Math.round(Number(videoTotal) || 0)) : videoStandard) : 0;
+        const hadVideo = meta.video > 0;
+        const lineTotal = price * quantity;
+        const subtotal = lineTotal + video;
         const disc = Math.max(0, Math.round(Number(discount) || 0));
         const total = Math.max(0, subtotal - disc);
-        return { price, subtotal, discount: disc, total, tooHigh: disc > subtotal, balance: Math.max(0, total - meta.paid), refund: Math.max(0, meta.paid - total) };
-    }, [meta, quantity, unitPrice, discount]);
+        return {
+            price, lineTotal, subtotal, discount: disc, total, tooHigh: disc > subtotal, balance: Math.max(0, total - meta.paid), refund: Math.max(0, meta.paid - total),
+            guests, perPerson, vPersons, videoStandard, video,
+            videoMissing: videoOn && video < 1,
+            videoChanged: videoOn !== hadVideo || (videoOn && (video !== meta.video || vPersons !== (meta.videoPersons || meta.persons))),
+        };
+    }, [meta, quantity, persons, unitPrice, discount, videoOn, videoPersons, videoTotal, videoTouched]);
 
     const dateChanged = meta && date && date !== meta.dateKey;
     const slotChanged = meta && normSlot(slot) !== normSlot(meta.activityTime);
-    const changed = meta && calc && (quantity !== meta.quantity || (meta.mode === "group" && persons !== meta.persons) || calc.price !== meta.unitPrice || calc.discount !== meta.discount || dateChanged || slotChanged);
+    const changed = meta && calc && (quantity !== meta.quantity || (meta.mode === "group" && persons !== meta.persons) || calc.price !== meta.unitPrice || calc.discount !== meta.discount || dateChanged || slotChanged || calc.videoChanged);
+    const canVideo = Boolean(meta && (meta.videoOption || meta.video > 0));
     const slotList = slot && !slots.some((x) => normSlot(x.label) === normSlot(slot)) ? [{ label: slot, start: null, price: null }, ...slots] : slots;
 
+    // Optional chaining on purpose: the React Compiler reads these values while the dialog is still
+    // loading (meta/calc empty) to decide when to rebuild save — plain calc.price crashed the dialog.
     const save = async () => {
+        if (!meta || !calc) return;
         setSaving(true);
         setError("");
         const r = await api("PATCH", `/activity-booking/bookings/${booking._id}/edit`, {
-            quantity, ...(meta.mode === "group" ? { persons } : {}), unitPrice: calc.price, discount: calc.discount,
-            ...(dateChanged ? { date } : {}), ...(slotChanged ? { activityTime: slot } : {}), note, notify,
+            quantity, ...(meta?.mode === "group" ? { persons } : {}), unitPrice: calc?.price, discount: calc?.discount,
+            ...(dateChanged ? { date } : {}), ...(slotChanged ? { activityTime: slot } : {}),
+            ...(calc?.videoChanged ? { video: videoOn ? { on: true, persons: calc?.vPersons, amount: calc?.video } : { on: false } } : {}),
+            note, notify,
         });
         setSaving(false);
         if (!r.ok) { setError(r.message || "Could not save"); return; }
@@ -157,8 +188,44 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
                             <input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0" className={`mt-1 w-full rounded-xl border bg-slate-50 px-3 py-2 text-sm font-bold ${calc.tooHigh ? "border-rose-300" : "border-slate-200"}`} />
                         </label>
                     </div>
+                    {canVideo && (
+                        <div className="space-y-3 rounded-xl border border-pink-100 bg-pink-50 p-3">
+                            <label className="flex cursor-pointer items-center justify-between gap-3">
+                                <span>
+                                    <span className="flex items-center gap-1.5 text-sm font-bold text-pink-900"><Video size={15} className="text-pink-500" /> Rafting video</span>
+                                    <span className="text-xs text-pink-700">{meta.video > 0 ? `was ${inr(meta.video)} for ${meta.videoPersons || meta.persons}` : "Not added yet"} · paid at the counter</span>
+                                </span>
+                                <input type="checkbox" role="switch" checked={videoOn} onChange={(e) => setVideoOn(e.target.checked)} className="h-5 w-5 accent-pink-500" />
+                            </label>
+                            {videoOn && (
+                                <>
+                                    <div className="flex items-center justify-between gap-3">
+                                        <div><p className="text-sm font-bold text-pink-900">Guests with video</p><p className="text-xs text-pink-700">of {calc.guests} in this booking</p></div>
+                                        <Stepper value={calc.vPersons} max={calc.guests} onChange={setVideoPersons} />
+                                    </div>
+                                    <label className="block text-xs font-bold text-pink-900">Video total
+                                        <input
+                                            type="number"
+                                            value={videoTouched ? videoTotal : String(calc.videoStandard || "")}
+                                            onChange={(e) => { setVideoTotal(e.target.value); setVideoTouched(true); }}
+                                            className={`mt-1 w-full rounded-xl border bg-white px-3 py-2 text-sm font-bold ${calc.videoMissing ? "border-rose-300" : "border-pink-200"}`}
+                                        />
+                                        <span className="mt-1 block font-normal text-pink-700">
+                                            {calc.videoMissing ? "Enter the video total, or switch the video off" : calc.perPerson ? `Standard ${inr(calc.perPerson)} × ${calc.vPersons} = ${inr(calc.videoStandard)}` : ""}
+                                        </span>
+                                    </label>
+                                    {videoTouched && calc.perPerson > 0 && calc.video !== calc.videoStandard && (
+                                        <button type="button" onClick={() => { setVideoTouched(false); setVideoTotal(""); }} className="text-xs font-bold text-pink-600 underline underline-offset-2">
+                                            Use the standard {inr(calc.videoStandard)}
+                                        </button>
+                                    )}
+                                </>
+                            )}
+                        </div>
+                    )}
                     <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-sm">
-                        <div className="flex justify-between text-slate-500"><span>{unitText(meta.label, quantity)} × {inr(calc.price)}</span><span>{inr(calc.subtotal)}</span></div>
+                        <div className="flex justify-between text-slate-500"><span>{unitText(meta.label, quantity)} × {inr(calc.price)}</span><span>{inr(calc.lineTotal)}</span></div>
+                        {(calc.video > 0 || meta.video > 0) && <div className="flex justify-between text-pink-700"><span>Video{calc.video > 0 ? ` · ${calc.vPersons} guests` : " removed"} <span className="text-xs text-slate-400">(was {inr(meta.video || 0)})</span></span><span>{inr(calc.video)}</span></div>}
                         {calc.discount > 0 && <div className="flex justify-between text-emerald-600"><span>Discount</span><span>−{inr(calc.discount)}</span></div>}
                         <div className="flex justify-between border-t border-dashed pt-1 font-bold text-slate-900"><span>Total <span className="text-xs font-normal text-slate-400">(was {inr(meta.total)})</span></span><span>{inr(calc.total)}</span></div>
                         <div className="flex justify-between text-slate-500"><span>Already paid</span><span>{inr(meta.paid)}</span></div>
@@ -172,7 +239,7 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
                         <MessageCircle size={15} className="text-emerald-600" /> Send the updated ticket to the guest on WhatsApp
                     </label>
                     {error && <p className="rounded-lg bg-rose-50 p-2 text-sm text-rose-600">{error}</p>}
-                    <button type="button" disabled={!changed || calc.tooHigh || saving} onClick={save} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 py-3 text-sm font-bold text-white disabled:opacity-40">
+                    <button type="button" disabled={!changed || calc.tooHigh || calc.videoMissing || saving} onClick={save} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 py-3 text-sm font-bold text-white disabled:opacity-40">
                         {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : changed ? `Save · new total ${inr(calc.total)}` : "No changes yet"}
                     </button>
                 </div>
