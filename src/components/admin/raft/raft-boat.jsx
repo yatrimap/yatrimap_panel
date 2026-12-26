@@ -1,12 +1,13 @@
 "use client";
 
-import { User, Video, Check } from "lucide-react";
+import { User, Video, Check, Pause } from "lucide-react";
 import { buildBackendUrl, adminAuthHeaders } from "@/lib/api-url";
 import s from "./raft.module.css";
 
 /*
  * Rafts seat by seat (panel): a 3D raft per 8 seats.
  *   blue  = only rafting · pink = with video · dashed = empty · amber ring = the booking being made
+ *   amber dashed = seats held for an expected group · crossed paddles = that guest has arrived
  */
 
 /** GET /admin/raft-offer/board — YatriMap's rafting guests on a date, raft by raft. */
@@ -23,28 +24,45 @@ export async function fetchRaftBoard(params) {
 
 export const inr = (n) => `₹${Math.max(0, Math.round(Number(n) || 0)).toLocaleString("en-IN")}`;
 
-/** Seats in sitting order: each group together, its video people first. */
+/** Seats in sitting order: each group together, its video people first, then held seats. */
 const seatsOf = (raft, size) => {
     const seats = [];
     for (const g of raft.guests) {
-        for (let i = 0; i < g.persons; i++) seats.push({ kind: i < g.video ? "video" : "plain", guest: g });
+        for (let i = 0; i < g.persons; i++) seats.push({ kind: i < g.video ? "video" : "plain", guest: g, arrived: i < (g.arrived || 0) });
     }
+    for (let i = 0; i < (raft.held || 0); i++) seats.push({ kind: "held" });
     while (seats.length < size) seats.push({ kind: "empty" });
     return seats.slice(0, size);
 };
 
+/** Two crossed paddles (chappu): drawn on a guest who has arrived. */
+export function Paddles({ className = "" }) {
+    return (
+        <svg viewBox="0 0 40 40" className={className} aria-hidden="true">
+            {[45, -45].map((deg) => (
+                <g key={deg} transform={`rotate(${deg} 20 20)`}>
+                    <rect x="18.6" y="3" width="2.8" height="25" rx="1.4" fill="#fef3c7" stroke="#78350f" strokeWidth="1" />
+                    <ellipse cx="20" cy="31" rx="4.6" ry="7" fill="#f59e0b" stroke="#78350f" strokeWidth="1.1" />
+                    <rect x="17" y="2" width="6" height="2.6" rx="1.3" fill="#78350f" />
+                </g>
+            ))}
+        </svg>
+    );
+}
+
 const seatTitle = (seat) => {
     if (seat.kind === "empty") return "Empty seat";
+    if (seat.kind === "held") return "Held seat (kept for an expected group)";
     const g = seat.guest;
     const who = g.isNew ? "This booking" : `${g.name || "Guest"} · ${g.ref}`;
-    return `${who} · ${g.persons} ${g.persons === 1 ? "person" : "people"}${g.source && !g.isNew ? ` · ${g.source}` : ""} · ${seat.kind === "video" ? "with video" : "only rafting"}`;
+    return `${who} · ${g.persons} ${g.persons === 1 ? "person" : "people"}${g.source && !g.isNew ? ` · ${g.source}` : ""} · ${seat.kind === "video" ? "with video" : "only rafting"}${seat.arrived ? " · arrived" : ""}`;
 };
 
-export function RaftBoat({ raft, size = 8 }) {
+export function RaftBoat({ raft, size = 8, running = false }) {
     const seats = seatsOf(raft, size);
     const full = raft.seats >= size;
     return (
-        <div className={`${s.water} ${full ? s.waterFull : ""}`}>
+        <div className={`${s.water} ${full ? s.waterFull : ""} ${running ? s.running : ""}`}>
             {full && (
                 <>
                     <span className={s.ribbon}><Check size={11} strokeWidth={3} /> FULL</span>
@@ -64,9 +82,11 @@ export function RaftBoat({ raft, size = 8 }) {
                     </div>
                     <div className={s.seats} style={{ gridTemplateColumns: `repeat(${Math.ceil(size / 2)}, 1fr)` }}>
                         {seats.map((seat, i) => (
-                            <div key={i} title={seatTitle(seat)} className={`${s.seat} ${s[seat.kind]} ${seat.guest?.isNew ? s.isNew : ""}`}>
-                                {seat.kind !== "empty" && <User className={s.icon} strokeWidth={2.6} />}
+                            <div key={i} title={seatTitle(seat)} className={`${s.seat} ${s[seat.kind]} ${seat.guest?.isNew ? s.isNew : ""} ${seat.arrived ? s.arrived : ""}`}>
+                                {(seat.kind === "plain" || seat.kind === "video") && <User className={s.icon} strokeWidth={2.6} />}
+                                {seat.kind === "held" && <Pause className={s.heldIcon} strokeWidth={2.8} />}
                                 {seat.kind === "video" && <span className={s.cam}><Video strokeWidth={2.6} /></span>}
+                                {seat.arrived && <Paddles className={s.paddles} />}
                             </div>
                         ))}
                     </div>
@@ -76,7 +96,7 @@ export function RaftBoat({ raft, size = 8 }) {
     );
 }
 
-export function RaftLegend({ withNew = false }) {
+export function RaftLegend({ withNew = false, withHeld = false, withArrived = false }) {
     const dot = (cls, label) => (
         <span className="flex items-center gap-1.5">
             <span className={`inline-block h-3 w-3 rounded-full ${cls}`} /> {label}
@@ -88,6 +108,10 @@ export function RaftLegend({ withNew = false }) {
             {dot("bg-gradient-to-br from-pink-300 to-pink-700", "With video")}
             {dot("border-2 border-dashed border-slate-300 bg-white", "Empty")}
             {withNew && dot("bg-white ring-2 ring-amber-400", "This booking")}
+            {withHeld && dot("border-2 border-dashed border-amber-400 bg-amber-100", "Held seat")}
+            {withArrived && (
+                <span className="flex items-center gap-1.5"><Paddles className="h-4 w-4" /> Arrived</span>
+            )}
         </div>
     );
 }

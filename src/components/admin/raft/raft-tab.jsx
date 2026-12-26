@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { toast } from "sonner";
 import { Waves, X, RefreshCw, Video, Users, Sailboat, PartyPopper } from "lucide-react";
@@ -10,7 +11,8 @@ import { fetchRaftBoard, RaftLegend, SlotRafts } from "./raft-boat";
 import s from "./raft.module.css";
 
 /*
- * The raft tab on every panel page: today's YatriMap rafting guests, raft by raft.
+ * The raft tab on every panel page: today's rafting guests (walk-ins too), raft by raft, in their
+ * saved rafts (services/raftSeats.js). Moves, pins and holds are on the Raft board (/admin/raft-board).
  * Checks every minute and pops a notice when new guests join a slot or a raft gets full.
  * The booking form can ask for a fresh look with: window.dispatchEvent(new Event("ym-raft-refresh"))
  */
@@ -169,7 +171,8 @@ export default function RaftTab() {
                                 <div>
                                     <p className="font-mono text-[11px] uppercase tracking-[0.3em] text-sky-100">YatriMap rafting</p>
                                     <h3 className="mt-1 text-2xl font-bold">Rafts · {niceDate(date)}</h3>
-                                    <p className="mt-1 text-xs text-sky-100">YatriMap guests only (TouristGo, agents and packages). Company walk-ins are not here.</p>
+                                    <p className="mt-1 text-xs text-sky-100">Every guest in their saved raft: TouristGo, agents, packages and company walk-ins.</p>
+                                    <Link href="/admin/raft-board" onClick={() => setOpen(false)} className="mt-2 inline-flex rounded-full bg-white px-3 py-1 text-[11px] font-black text-blue-700 hover:bg-sky-50">Open Raft board · move groups →</Link>
                                 </div>
                                 <div className="flex gap-2">
                                     <button onClick={() => setNonce((n) => n + 1)} aria-label="Refresh" className="rounded-full bg-white/15 p-2 hover:bg-white/25"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /></button>
@@ -206,12 +209,12 @@ export default function RaftTab() {
                         </div>
 
                         <div className="flex-1 space-y-3 overflow-y-auto p-4">
-                            <RaftLegend />
+                            <RaftLegend withHeld withArrived />
                             {!shown && <p className="py-10 text-center text-sm text-slate-500">{loading ? "Loading rafts…" : "Could not load the rafts. Try refresh."}</p>}
                             {shown && shown.groups.length === 0 && (
                                 <div className="rounded-2xl border border-dashed border-slate-300 bg-white py-12 text-center">
                                     <Waves className="mx-auto h-8 w-8 text-sky-400" />
-                                    <p className="mt-2 text-sm font-semibold text-slate-700">No YatriMap rafting guests on {niceDate(date).toLowerCase() === "today" ? "today" : niceDate(date)}</p>
+                                    <p className="mt-2 text-sm font-semibold text-slate-700">No rafting guests on {niceDate(date).toLowerCase() === "today" ? "today" : niceDate(date)}</p>
                                 </div>
                             )}
                             {shown?.groups.map((g) => <SlotRafts key={g.key} group={g} />)}
