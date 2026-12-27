@@ -43,14 +43,15 @@ export const ActivityTicket = forwardRef(function ActivityTicket({ items, compan
     { total: 0, discount: 0, paid: 0, due: 0, persons: 0 }
   );
   const isOffice = primary.source === "walkin";
+  const cancelled = ["cancelled", "refunded"].includes(primary.status);
 
   return (
     <div ref={ref} className="relative w-full overflow-hidden rounded-3xl bg-white font-sans text-slate-900 shadow-sm ring-1 ring-slate-100">
       <div className="bg-gradient-to-br from-orange-500 to-amber-500 px-5 pb-6 pt-5 text-white">
         <div className="flex items-center justify-between">
           <p className="text-sm font-extrabold">{company?.name || "TouristGo"}</p>
-          <span className="rounded-full bg-white/20 px-2.5 py-1 text-[9px] font-bold uppercase tracking-widest">
-            {isOffice ? "Booked at office" : "Booked on TouristGo"}
+          <span className={`rounded-full px-2.5 py-1 text-[9px] font-bold uppercase tracking-widest ${cancelled ? "bg-red-700/90" : "bg-white/20"}`}>
+            {cancelled ? "Cancelled" : isOffice ? "Booked at office" : "Booked on TouristGo"}
           </span>
         </div>
         <p className="mt-4 text-[10px] font-bold uppercase tracking-[0.2em] text-white/75">Booking ID</p>
@@ -82,6 +83,8 @@ export const ActivityTicket = forwardRef(function ActivityTicket({ items, compan
                 <p className="text-[11px] text-slate-500">
                   {unitText(b.unitLabel || "Persons", b.quantity)}{b.persons !== b.quantity ? ` · ${b.persons} pax` : ""}{items.length > 1 ? ` · ${b.bookingId}` : ""}
                 </p>
+                {b.video && <p className="text-[11px] font-semibold text-violet-600">🎥 Video included ({inr(b.video.amount)})</p>}
+                {b.raftDeal?.discount > 0 && <p className="text-[11px] font-semibold text-emerald-600">🎉 Raft offer −{inr(b.raftDeal.discount)}</p>}
               </div>
               {/* Price before discount; the discount has its own line below. */}
               <p className="shrink-0 font-bold">{inr(Math.max(b.pricing?.subtotal || 0, b.pricing?.total || 0))}</p>
@@ -117,7 +120,7 @@ export const ActivityTicket = forwardRef(function ActivityTicket({ items, compan
             )}
           </div>
         </div>
-        <p className="mt-4 text-center text-[9px] font-semibold uppercase tracking-[0.2em] text-slate-300">Powered by TouristGo · a YatriMap product</p>
+        <p className="mt-4 text-center text-[9px] font-semibold uppercase tracking-[0.2em] text-emerald-600">Powered by TouristGo · a YatriMap product</p>
       </div>
     </div>
   );
@@ -142,13 +145,17 @@ export const ticketFileName = (bookingId) => `TouristGo-Ticket-${String(bookingI
 /** Renders the ticket node to a PDF and downloads it (same size and look as the company dashboard's). */
 export async function downloadTicketPdf(node, fileName) {
   const { default: jsPDF } = await import("jspdf");
-  const dataUrl = await ticketToPng(node, { backgroundColor: "#f8fafc", pixelRatio: 2.5 });
+  // No backgroundColor: html-to-image would paint it over the whole card. The card stays white;
+  // the page behind it is light grey, like the app's ticket PDF.
+  const dataUrl = await ticketToPng(node, { backgroundColor: undefined, pixelRatio: 2.5 });
   const img = new Image();
   img.src = dataUrl;
   await new Promise((resolve) => { img.onload = resolve; });
   const width = 120;
   const height = (img.height * width) / img.width;
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: [width + 10, height + 10] });
+  pdf.setFillColor(248, 250, 252);
+  pdf.rect(0, 0, width + 10, height + 10, "F");
   pdf.addImage(dataUrl, "PNG", 5, 5, width, height);
   pdf.save(fileName);
 }
