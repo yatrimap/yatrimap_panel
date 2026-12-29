@@ -4,7 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { CalendarDays, ListChecks, LineChart, Users, TicketPercent, PackagePlus, Contact, Gift, Layers, Bike, Menu, X, LogOut, Sailboat } from "lucide-react";
+import { CalendarDays, ListChecks, LineChart, Users, TicketPercent, PackagePlus, Contact, Gift, Layers, Bike, Menu, X, LogOut, Sailboat, UserCog } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 
 const navItems = [
@@ -20,15 +20,21 @@ const navItems = [
   { href: "/agents", label: "Agents", icon: Users },
   { href: "/admin/coupons", label: "Coupons", icon: TicketPercent },
 ];
+// Only the main admin login sees these (the team page checks it again on the server).
+const mainAdminItems = [
+  { href: "/admin/team", label: "Team & activity", icon: UserCog },
+];
 
 const isActive = (pathname: string, href: string) =>
   href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`);
 
 function NavList({ onPick }: { onPick?: () => void }) {
   const pathname = usePathname();
+  const { isMainAdmin } = useAuth();
+  const items = isMainAdmin ? [...navItems, ...mainAdminItems] : navItems;
   return (
     <nav className="space-y-1.5">
-      {navItems.map((item) => {
+      {items.map((item) => {
         const active = isActive(pathname, item.href);
         const Icon = item.icon;
         return (
@@ -52,11 +58,18 @@ function NavList({ onPick }: { onPick?: () => void }) {
 }
 
 function LogoutButton({ className = "" }: { className?: string }) {
-  const { logout } = useAuth();
+  const { logout, user, isTeamMember } = useAuth();
   return (
-    <button onClick={logout} className={`flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700 ${className}`}>
-      <LogOut className="h-[18px] w-[18px]" /> Log out
-    </button>
+    <div className={className}>
+      {user?.name && (
+        <p className="truncate px-4 pb-1 text-xs text-slate-400" title={user.email}>
+          Signed in as <span className="font-semibold text-slate-600">{user.name}</span>{isTeamMember ? " · team" : ""}
+        </p>
+      )}
+      <button onClick={logout} className="flex w-full items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-slate-500 hover:bg-rose-50 hover:text-rose-700">
+        <LogOut className="h-[18px] w-[18px]" /> Log out
+      </button>
+    </div>
   );
 }
 

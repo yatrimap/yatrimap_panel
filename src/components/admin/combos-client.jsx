@@ -132,6 +132,12 @@ export function CombosClient() {
                                     {c.bookingStats?.weekBookings ? ` · ${c.bookingStats.weekBookings} this week` : ""}
                                     {c.bookingStats?.monthBookings ? ` · ${c.bookingStats.monthBookings} in 30 days` : ""}
                                 </p>
+                                {(c.createdBy?.name || c.updatedBy?.name) && (
+                                    <p className="text-[11px] text-slate-400">
+                                        {c.createdBy?.name ? `Made by ${c.createdBy.name}` : ""}
+                                        {c.updatedBy?.name ? `${c.createdBy?.name ? " · " : ""}edited by ${c.updatedBy.name} ${ago(c.updatedBy.at)}` : ""}
+                                    </p>
+                                )}
                                 {c.feedback?.votes > 0 && (
                                     <p className="text-[11px] font-semibold text-slate-600" title="From customers' answers to “Did you like this combo?” after the trip">
                                         👍 {c.feedback.likes} · 👎 {c.feedback.dislikes} <span className="font-normal text-slate-400">({c.feedback.percent}% liked it)</span>

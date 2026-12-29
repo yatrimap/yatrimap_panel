@@ -17,6 +17,10 @@ interface AuthContextType {
     isAuthenticated: boolean;
     isHotelOwner: boolean;
     isHotelAdmin: boolean;
+    /** The main YatriMap admin login: manages the team and sees the activity log. */
+    isMainAdmin: boolean;
+    /** A team member added from the Team page. */
+    isTeamMember: boolean;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -102,7 +106,9 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
         logout,
         isAuthenticated: !!user,
         isHotelOwner: user?.role === 'hotelowner',
-        isHotelAdmin: user?.role === 'hoteladmin'
+        isHotelAdmin: user?.role === 'hoteladmin',
+        isMainAdmin: user?.role === 'hoteladmin' && !user?.teamMember,
+        isTeamMember: user?.role === 'hoteladmin' && Boolean(user?.teamMember)
     };
 
     return (

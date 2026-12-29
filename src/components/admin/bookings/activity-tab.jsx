@@ -201,12 +201,33 @@ function ActivityDetails({ b }) {
             <Box title="More" icon={Info}>
                 <Field label="Agent">{b.agentDeal?.agentName ? `${b.agentDeal.agentName}${b.agentDeal.agentCode ? ` (${b.agentDeal.agentCode})` : ""}` : b.agentId || ""}</Field>
                 {b.customPackage?.packageId && <Field label="Package">{b.customPackage.bookingId || "Custom package"}</Field>}
+                <Field label="Made by">{madeBy(b)}</Field>
+                {lastEdit(b) && <Field label="Last edited by">{lastEdit(b)}</Field>}
+                {b.panelLast && <Field label="Last change in the panel">{`${b.panelLast.by}: ${b.panelLast.summary} · ${stamp(b.panelLast.at)}`}</Field>}
                 <Field label="Last update">{b.lastStatus ? `${b.lastStatus.status} · ${b.lastStatus.by || ""} · ${stamp(b.lastStatus.at)}` : ""}</Field>
                 {(b.specialRequests || b.notes) && <Field label="Notes">{[b.specialRequests, b.notes].filter(Boolean).join(" · ")}</Field>}
             </Box>
         </div>
     );
 }
+
+/** Who made the booking: a YatriMap team member in the panel, the company's office, an agent or the guest. */
+const madeBy = (b) => {
+    if (b.panelBy?.name) return `${b.panelBy.name} · YatriMap panel`;
+    if (b.createdBy?.role === "qr") return "Guest · office QR";
+    if (b.createdBy?.name) return `${b.createdBy.name} · at the company office`;
+    if (b.source === "walkin") return "At the company office";
+    if (b.customPackage?.packageId) return "YatriMap panel (package)";
+    if (b.agentDeal?.agentName) return `Agent ${b.agentDeal.agentName}`;
+    return "Guest online";
+};
+/** The last "Edit booking" change: who and when (+ how many edits in all). */
+const lastEdit = (b) => {
+    const h = b.editHistory || [];
+    const last = h[h.length - 1];
+    if (!last) return "";
+    return `${last.by || "Someone"}${last.role === "admin" ? " (YatriMap)" : " (company)"} · ${stamp(last.at)}${h.length > 1 ? ` · ${h.length} edits` : ""}`;
+};
 
 const Row = ({ k, v, bold, tone = "text-slate-800" }) => (
     <div className="flex justify-between gap-3"><span className="text-slate-500">{k}</span><span className={`${bold ? "font-bold" : "font-semibold"} ${tone}`}>{v}</span></div>

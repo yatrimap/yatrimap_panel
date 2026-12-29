@@ -12,7 +12,7 @@ import { api, inr } from "@/lib/bookings";
  */
 
 const unitText = (label = "Persons", n = 1) => `${n} ${n === 1 ? label.replace(/s$/, "") : label}`;
-const MONEY = new Set(["Price each", "Price", "Discount", "Total", "Pay at office", "Refund due"]);
+const MONEY = new Set(["Price each", "Price", "Discount", "Total", "Advance paid", "Pay at office", "Refund due"]);
 const normSlot = (v) => String(v || "").trim().replace(/\s+/g, " ");
 const isDateKey = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v));
 const shortDate = (key) => {
@@ -34,7 +34,7 @@ function Stepper({ value, min = 1, max = 100, label, onChange }) {
     );
 }
 
-/** Quantity / guests, price each, discount, date, slot and rafting video — every change is logged in the edit history. */
+/** Quantity / guests, price each, discount, advance, date, slot and rafting video — every change is logged in the edit history. */
 export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
     const [meta, setMeta] = useState(null);
     const [error, setError] = useState("");
@@ -42,6 +42,7 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
     const [persons, setPersons] = useState(1);
     const [unitPrice, setUnitPrice] = useState("");
     const [discount, setDiscount] = useState("");
+    const [advance, setAdvance] = useState("");
     const [note, setNote] = useState("");
     const [notify, setNotify] = useState(true);
     const [saving, setSaving] = useState(false);
@@ -64,6 +65,7 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
             setPersons(m.persons);
             setUnitPrice(String(m.unitPrice));
             setDiscount(String(m.discount || ""));
+            setAdvance(String(m.paidOnline || 0));
             setNote("");
             setDate(m.dateKey || "");
             setSlot(normSlot(m.activityTime));
@@ -104,18 +106,24 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
         const subtotal = lineTotal + video;
         const disc = Math.max(0, Math.round(Number(discount) || 0));
         const total = Math.max(0, subtotal - disc);
+        // Advance paid to YatriMap (online, UPI…); the company collects the rest at the counter.
+        const adv = Math.max(0, Math.round(Number(advance) || 0));
+        const advChanged = adv !== (meta.paidOnline || 0);
+        const paid = adv + (meta.paidOffice || 0);
         return {
-            price, lineTotal, subtotal, discount: disc, total, tooHigh: disc > subtotal, balance: Math.max(0, total - meta.paid), refund: Math.max(0, meta.paid - total),
+            price, lineTotal, subtotal, discount: disc, total, tooHigh: disc > subtotal, balance: Math.max(0, total - paid), refund: Math.max(0, paid - total),
+            adv, advChanged, advTooHigh: advChanged && adv > total,
             guests, perPerson, vPersons, videoStandard, video,
             videoMissing: videoOn && video < 1,
             videoChanged: videoOn !== hadVideo || (videoOn && (video !== meta.video || vPersons !== (meta.videoPersons || meta.persons))),
         };
-    }, [meta, quantity, persons, unitPrice, discount, videoOn, videoPersons, videoTotal, videoTouched]);
+    }, [meta, quantity, persons, unitPrice, discount, advance, videoOn, videoPersons, videoTotal, videoTouched]);
 
     const dateChanged = meta && date && date !== meta.dateKey;
     const slotChanged = meta && normSlot(slot) !== normSlot(meta.activityTime);
-    const changed = meta && calc && (quantity !== meta.quantity || (meta.mode === "group" && persons !== meta.persons) || calc.price !== meta.unitPrice || calc.discount !== meta.discount || dateChanged || slotChanged || calc.videoChanged);
+    const changed = meta && calc && (quantity !== meta.quantity || (meta.mode === "group" && persons !== meta.persons) || calc.price !== meta.unitPrice || calc.discount !== meta.discount || calc.advChanged || dateChanged || slotChanged || calc.videoChanged);
     const canVideo = Boolean(meta && (meta.videoOption || meta.video > 0));
+    const agentCash = meta?.advanceVia === "agent";
     const slotList = slot && !slots.some((x) => normSlot(x.label) === normSlot(slot)) ? [{ label: slot, start: null, price: null }, ...slots] : slots;
 
     // Optional chaining on purpose: the React Compiler reads these values while the dialog is still
@@ -127,6 +135,7 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
         const r = await api("PATCH", `/activity-booking/bookings/${booking._id}/edit`, {
             quantity, ...(meta?.mode === "group" ? { persons } : {}), unitPrice: calc?.price, discount: calc?.discount,
             ...(dateChanged ? { date } : {}), ...(slotChanged ? { activityTime: slot } : {}),
+            ...(calc?.advChanged ? { advancePaid: calc?.adv } : {}),
             ...(calc?.videoChanged ? { video: videoOn ? { on: true, persons: calc?.vPersons, amount: calc?.video } : { on: false } } : {}),
             note, notify,
         });
@@ -188,6 +197,27 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
                             <input type="number" value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0" className={`mt-1 w-full rounded-xl border bg-slate-50 px-3 py-2 text-sm font-bold ${calc.tooHigh ? "border-rose-300" : "border-slate-200"}`} />
                         </label>
                     </div>
+                    <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-3">
+                        <label className="block text-xs font-bold text-emerald-900">Advance paid to YatriMap
+                            <input
+                                type="number"
+                                min="0"
+                                value={advance}
+                                disabled={agentCash}
+                                onChange={(e) => setAdvance(e.target.value)}
+                                className={`mt-1 w-full rounded-xl border bg-white px-3 py-2 text-sm font-bold disabled:bg-slate-50 disabled:text-slate-400 ${calc.advTooHigh ? "border-rose-300" : "border-emerald-200"}`}
+                            />
+                        </label>
+                        <p className="mt-1 text-xs text-emerald-800">
+                            {agentCash
+                                ? `${inr(meta.paidOnline)} is cash the agent took at the desk. It can't be changed here.`
+                                : `was ${inr(meta.paidOnline || 0)}${meta.paidByRazorpay ? " · paid online" : ""} · the company collects the rest at the counter`}
+                        </p>
+                        {calc.advTooHigh && <p className="mt-1 text-xs font-semibold text-rose-600">The advance can&apos;t be more than the total ({inr(calc.total)})</p>}
+                        {calc.advChanged && meta.paidByRazorpay && calc.adv < meta.paidOnline && (
+                            <p className="mt-1 flex items-center gap-1 text-xs font-semibold text-amber-700"><AlertTriangle size={13} /> {inr(meta.paidOnline)} came in online. Lowering it here does not refund the guest.</p>
+                        )}
+                    </div>
                     {canVideo && (
                         <div className="space-y-3 rounded-xl border border-pink-100 bg-pink-50 p-3">
                             <label className="flex cursor-pointer items-center justify-between gap-3">
@@ -228,7 +258,8 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
                         {(calc.video > 0 || meta.video > 0) && <div className="flex justify-between text-pink-700"><span>Video{calc.video > 0 ? ` · ${calc.vPersons} guests` : " removed"} <span className="text-xs text-slate-400">(was {inr(meta.video || 0)})</span></span><span>{inr(calc.video)}</span></div>}
                         {calc.discount > 0 && <div className="flex justify-between text-emerald-600"><span>Discount</span><span>−{inr(calc.discount)}</span></div>}
                         <div className="flex justify-between border-t border-dashed pt-1 font-bold text-slate-900"><span>Total <span className="text-xs font-normal text-slate-400">(was {inr(meta.total)})</span></span><span>{inr(calc.total)}</span></div>
-                        <div className="flex justify-between text-slate-500"><span>Already paid</span><span>{inr(meta.paid)}</span></div>
+                        <div className={`flex justify-between ${calc.advChanged ? "font-semibold text-emerald-700" : "text-slate-500"}`}><span>Advance to YatriMap{calc.advChanged && <span className="text-xs font-normal text-slate-400"> (was {inr(meta.paidOnline || 0)})</span>}</span><span>{inr(calc.adv)}</span></div>
+                        {meta.paidOffice > 0 && <div className="flex justify-between text-slate-500"><span>Collected at the office</span><span>{inr(meta.paidOffice)}</span></div>}
                         {calc.refund > 0
                             ? <div className="flex items-center justify-between font-bold text-rose-600"><span className="flex items-center gap-1"><AlertTriangle size={14} /> Refund to guest</span><span>{inr(calc.refund)}</span></div>
                             : <div className="flex justify-between font-bold text-amber-600"><span>Pay at office</span><span>{inr(calc.balance)}</span></div>}
@@ -239,7 +270,7 @@ export function EditActivityBookingDialog({ booking, onClose, onSaved }) {
                         <MessageCircle size={15} className="text-emerald-600" /> Send the updated ticket to the guest on WhatsApp
                     </label>
                     {error && <p className="rounded-lg bg-rose-50 p-2 text-sm text-rose-600">{error}</p>}
-                    <button type="button" disabled={!changed || calc.tooHigh || calc.videoMissing || saving} onClick={save} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 py-3 text-sm font-bold text-white disabled:opacity-40">
+                    <button type="button" disabled={!changed || calc.tooHigh || calc.advTooHigh || calc.videoMissing || saving} onClick={save} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 py-3 text-sm font-bold text-white disabled:opacity-40">
                         {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : changed ? `Save · new total ${inr(calc.total)}` : "No changes yet"}
                     </button>
                 </div>
